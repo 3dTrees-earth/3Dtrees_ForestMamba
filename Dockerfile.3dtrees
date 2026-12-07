@@ -34,9 +34,23 @@ COPY . /workspace
 RUN test -f "${CHECKPOINT_PATH}" && test ! -L "${CHECKPOINT_PATH}" \
     && echo "${CHECKPOINT_SHA256}  ${CHECKPOINT_PATH}" | sha256sum -c - \
     && test "$(find /workspace/work_dirs \( -name '*.pth' -o -type l \) | wc -l)" -eq 1
-# Fail the build if any CUDA library cannot run on T4 (7.5), A100 (8.0) or
-# A40/A6000 (8.6); job logs read /workspace/cuda_archs.json at start.
-RUN python /workspace/scripts/cuda_arch_check.py --require 7.5,8.0,8.6
+# Fail the build if any CUDA library cannot run on a GPU that Galaxy EU or
+# NEMO2 can give the job: V100 (7.0), T4 (7.5), A100 (8.0), A40/A6000 (8.6)
+# or L40S (8.9). Job logs read /workspace/cuda_archs.json at start.
+RUN python /workspace/scripts/cuda_arch_check.py --require 7.0,7.5,8.0,8.6,8.9
+
+# The base image installs nvidia-utils-530, which ships the 530 driver's
+# libcuda.so.1 in /usr/lib/x86_64-linux-gnu. Docker's NVIDIA runtime replaces
+# it with the host's copy, but Apptainer --nv only adds the host's copy at the
+# end of LD_LIBRARY_PATH, so on NEMO2 CUDA loaded the 530 copy and stopped
+# with error 803 (driver/library mismatch). The host always provides libcuda
+# and nvidia-smi (Docker --gpus, Apptainer --nv), so remove the image's own,
+# and the 510 forward-compatibility copy in /usr/local/cuda/compat with them.
+RUN apt-get purge -y nvidia-utils-530 libnvidia-compute-530 \
+    && rm -rf /var/lib/apt/lists/* /usr/local/cuda/compat /usr/local/cuda-*/compat \
+    && ldconfig \
+    && ! ldconfig -p | grep -E 'lib(cuda|nvidia-ml)\.so' \
+    && test -z "$(find / -xdev \( -name 'libcuda.so*' -o -name 'libnvidia-ml.so*' \) -not -path '*/stubs/*')"
 RUN chmod -R a+rX /workspace
 
 COPY replace_mmdetection_files/loops.py /opt/conda/lib/python3.10/site-packages/mmengine/runner/loops.py
