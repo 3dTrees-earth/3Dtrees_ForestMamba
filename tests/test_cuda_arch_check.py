@@ -28,6 +28,13 @@ class RunsOnTest(unittest.TestCase):
         self.assertFalse(check.runs_on(set(), {(8, 6)}, "7.5"))
 
 
+    def test_three_digit_capabilities_parse_as_major_minor(self):
+        self.assertEqual(check._versions("sm_86 sm_100 sm_120", "sm"), {(8, 6), (10, 0), (12, 0)})
+        # sm_120 code must not count as compute 1.2, which would "run" on any GPU.
+        self.assertFalse(check.runs_on({(12, 0)}, set(), "9.0"))
+        self.assertTrue(check.runs_on({(9, 0)}, {(9, 0)}, "12.0"))
+
+
 class ReportGpuTest(unittest.TestCase):
     def run_report(self, smi_row, supported):
         with tempfile.TemporaryDirectory() as tmp:

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CANDIDATES = ("6.1", "7.0", "7.5", "8.0", "8.6", "8.9", "9.0")
+CANDIDATES = ("6.1", "7.0", "7.5", "8.0", "8.6", "8.9", "9.0", "10.0", "12.0")
 DEFAULT_ROOTS = ("/opt/conda/lib/python3.10/site-packages", "/workspace")
 # Libraries shipped by NVIDIA or PyTorch themselves cover all common GPUs.
 SKIP = re.compile(r"/(torch/lib|nvidia|triton)/|libcu|libnv|cudnn")
@@ -25,7 +25,8 @@ INFO_PATH = Path("/workspace/cuda_archs.json")
 
 
 def _versions(text: str, prefix: str) -> set[tuple[int, int]]:
-    return {(int(m[0]), int(m[1:])) for m in re.findall(rf"{prefix}_(\d\d+)", text)}
+    # sm_86 -> (8, 6), sm_100 -> (10, 0), sm_120 -> (12, 0): the last digit is the minor version.
+    return {(int(m[:-1]), int(m[-1])) for m in re.findall(rf"{prefix}_(\d\d+)", text)}
 
 
 def library_archs(path: Path, cuobjdump: str) -> tuple[set, set] | None:

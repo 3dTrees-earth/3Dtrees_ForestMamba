@@ -1,0 +1,190 @@
+name: Build CUDA 12.8 dependency image
+
+# The compiled dependencies of Dockerfile.cuda128 (mmcv ops, MinkowskiEngine,
+# torch-scatter/cluster, points-kernels, mamba, causal-conv1d, segmentator for
+# compute 7.0-12.0) take hours of nvcc, more than one 6-hour job on a 4-core
+# runner. Three chained jobs build them stage by stage and share a registry
+# cache; the last one publishes the deps stage as
+#   ghcr.io/3dtrees-earth/3dtrees_forestmamba-deps:cu128-<hash of its inputs>
+# which the release workflow builds on. It runs again whenever those inputs change.
+
+on:
+  push:
+    paths:
+      - Dockerfile.cuda128
+      - docker/**
+      - .github/workflows/cuda128-deps.yml
+  workflow_dispatch:
+
+env:
+  DEPS_REPO: ghcr.io/3dtrees-earth/3dtrees_forestmamba-deps
+  CACHE_REF: ghcr.io/3dtrees-earth/3dtrees_forestmamba-deps:buildcache-cu128
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mmcv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free space
+        run: |
+          sudo rm -rf /opt/hostedtoolcache /opt/google/chrome /opt/microsoft /opt/pipx \
+            /usr/local/julia* /usr/local/lib/android /usr/local/lib/node_modules \
+            /usr/local/share/chromium /usr/local/share/powershell /usr/share/dotnet /usr/share/swift
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip if this dependency image exists
+        id: have
+        env:
+          TAG: cu128-${{ hashFiles('Dockerfile.cuda128', 'docker/**') }}
+        run: |
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "${DEPS_REPO}:${TAG}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "${DEPS_REPO}:${TAG} already exists" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build stage mmcv
+        if: steps.have.outputs.exists != 'true'
+        env:
+          TARGET: mmcv
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          out="type=cacheonly"
+          if [ "${TARGET}" = deps ]; then
+            out="type=registry,name=${DEPS_REPO}:${TAG}"
+          fi
+          docker buildx build \
+            --file Dockerfile.cuda128 \
+            --target "${TARGET}" \
+            --build-arg MAX_JOBS=4 \
+            --cache-from "type=registry,ref=${CACHE_REF}" \
+            --cache-to "type=registry,ref=${CACHE_REF},mode=max" \
+            --output "${out}" \
+            .
+          if [ "${TARGET}" = deps ]; then
+            echo "Dependency image: \`${DEPS_REPO}:${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  minkowski:
+    needs: mmcv
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free space
+        run: |
+          sudo rm -rf /opt/hostedtoolcache /opt/google/chrome /opt/microsoft /opt/pipx \
+            /usr/local/julia* /usr/local/lib/android /usr/local/lib/node_modules \
+            /usr/local/share/chromium /usr/local/share/powershell /usr/share/dotnet /usr/share/swift
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip if this dependency image exists
+        id: have
+        env:
+          TAG: cu128-${{ hashFiles('Dockerfile.cuda128', 'docker/**') }}
+        run: |
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "${DEPS_REPO}:${TAG}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "${DEPS_REPO}:${TAG} already exists" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build stage minkowski
+        if: steps.have.outputs.exists != 'true'
+        env:
+          TARGET: minkowski
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          out="type=cacheonly"
+          if [ "${TARGET}" = deps ]; then
+            out="type=registry,name=${DEPS_REPO}:${TAG}"
+          fi
+          docker buildx build \
+            --file Dockerfile.cuda128 \
+            --target "${TARGET}" \
+            --build-arg MAX_JOBS=4 \
+            --cache-from "type=registry,ref=${CACHE_REF}" \
+            --cache-to "type=registry,ref=${CACHE_REF},mode=max" \
+            --output "${out}" \
+            .
+          if [ "${TARGET}" = deps ]; then
+            echo "Dependency image: \`${DEPS_REPO}:${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  deps:
+    needs: minkowski
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free space
+        run: |
+          sudo rm -rf /opt/hostedtoolcache /opt/google/chrome /opt/microsoft /opt/pipx \
+            /usr/local/julia* /usr/local/lib/android /usr/local/lib/node_modules \
+            /usr/local/share/chromium /usr/local/share/powershell /usr/share/dotnet /usr/share/swift
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip if this dependency image exists
+        id: have
+        env:
+          TAG: cu128-${{ hashFiles('Dockerfile.cuda128', 'docker/**') }}
+        run: |
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "${DEPS_REPO}:${TAG}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "${DEPS_REPO}:${TAG} already exists" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build stage deps
+        if: steps.have.outputs.exists != 'true'
+        env:
+          TARGET: deps
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          out="type=cacheonly"
+          if [ "${TARGET}" = deps ]; then
+            out="type=registry,name=${DEPS_REPO}:${TAG}"
+          fi
+          docker buildx build \
+            --file Dockerfile.cuda128 \
+            --target "${TARGET}" \
+            --build-arg MAX_JOBS=4 \
+            --cache-from "type=registry,ref=${CACHE_REF}" \
+            --cache-to "type=registry,ref=${CACHE_REF},mode=max" \
+            --output "${out}" \
+            .
+          if [ "${TARGET}" = deps ]; then
+            echo "Dependency image: \`${DEPS_REPO}:${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi

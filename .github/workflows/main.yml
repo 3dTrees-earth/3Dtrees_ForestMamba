@@ -8,7 +8,8 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: 3dtrees-earth/3dtrees_forestmamba
-  BASE_IMAGE: ghcr.io/kgerb/forestmamba-image:3dtrees-base
+  # Compiled CUDA 12.8 dependencies, published by cuda128-deps.yml for this exact Dockerfile.cuda128 + docker/
+  DEPS_REPO: ghcr.io/3dtrees-earth/3dtrees_forestmamba-deps
   CHECKPOINT_FILE_ID: 1XJ__eeYUDLbdaj77f_ryxydIs3FiTQaT
   CHECKPOINT_PATH: work_dirs/forestmamba_chm_radius16_qp300_2many_v6/v6_epoch_1500_fix.pth
   CHECKPOINT_SHA256: a398d6e5e79af8ce9cf697fdd10b1887927dc838cdafcb5ae5c3352a2d56d96a
@@ -67,8 +68,21 @@ jobs:
           python -m gdown "${CHECKPOINT_FILE_ID}" -O "${CHECKPOINT_PATH}"
           echo "${CHECKPOINT_SHA256}  ${CHECKPOINT_PATH}" | sha256sum -c -
 
+      - name: Find the dependency image
+        id: deps
+        env:
+          TAG: cu128-${{ hashFiles('Dockerfile.cuda128', 'docker/**') }}
+        run: |
+          image="${DEPS_REPO}:${TAG}"
+          if ! docker buildx imagetools inspect "${image}" > /dev/null; then
+            echo "${image} is missing: run the 'Build CUDA 12.8 dependency image' workflow for this commit first." >&2
+            exit 1
+          fi
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         env:
+          DEPS_IMAGE: ${{ steps.deps.outputs.image }}
           DOCKER_METADATA_OUTPUT_LABELS: ${{ steps.meta.outputs.labels }}
           DOCKER_METADATA_OUTPUT_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
@@ -92,8 +106,8 @@ jobs:
           done
 
           docker build \
-            --file Dockerfile.3dtrees \
-            --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+            --file Dockerfile.cuda128 \
+            --build-arg "DEPS_IMAGE=${DEPS_IMAGE}" \
             "${tag_args[@]}" \
             "${label_args[@]}" \
             .
@@ -109,6 +123,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           DOCKER_METADATA_OUTPUT_TAGS: ${{ steps.meta.outputs.tags }}
+          DEPS_IMAGE: ${{ steps.deps.outputs.image }}
         run: |
           {
             echo "### Container images"
@@ -119,8 +134,8 @@ jobs:
               echo "- \`${tag}\`"
             done <<< "${DOCKER_METADATA_OUTPUT_TAGS}"
             echo
-            echo "Base image:"
-            echo "- \`${BASE_IMAGE}\`"
+            echo "Dependency image (CUDA 12.8, torch 2.7):"
+            echo "- \`${DEPS_IMAGE}\`"
           } > release-image-notes.md
 
           gh release view "${RELEASE_TAG}" --json body --jq .body > release-body.md
