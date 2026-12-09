@@ -7,7 +7,15 @@
 # provide the host's libcuda and nvidia-smi. Hosts need driver 570 or newer
 # for Blackwell; older GPUs run on any driver that supports CUDA 12.8
 # (>= 570, or >= 525 with the cuda-compat forward-compatibility rules).
-FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04
+#
+# Stages system -> mmcv -> minkowski -> deps hold the compiled dependencies,
+# several hours of nvcc. CI builds them once per change of this file or docker/
+# (.github/workflows/cuda128-deps.yml) and publishes the deps stage; releases
+# then build only the app stage on top: --build-arg DEPS_IMAGE=<that image>.
+# A plain local build (no DEPS_IMAGE) builds every stage.
+ARG DEPS_IMAGE=deps
+
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04 AS system
 
 ARG TORCH_CUDA_ARCH_LIST="7.0;7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX"
 ARG MAX_JOBS=8
@@ -33,6 +41,7 @@ RUN wget -q https://github.com/conda-forge/miniforge/releases/download/24.11.3-2
 RUN pip install --no-cache-dir torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128 \
     && pip install --no-cache-dir "numpy==1.24.1"
 
+FROM system AS mmcv
 # OpenMMLab: mmcv's CUDA ops are built from source for every architecture
 # (no prebuilt mmcv 2.0.0 exists for torch 2.7); torch 2.7 needs C++17.
 RUN git clone --depth 1 -b v2.0.0 https://github.com/open-mmlab/mmcv.git /opt/src/mmcv \
@@ -46,6 +55,7 @@ RUN pip install --no-cache-dir --no-deps \
     mmsegmentation==1.0.0 \
     git+https://github.com/open-mmlab/mmdetection3d.git@22aaa47fdb53ce1870ff92cb7e3f96ae38d17f61
 
+FROM mmcv AS minkowski
 # MinkowskiEngine, same commit as before, patched for CUDA 12's Thrust.
 COPY docker/patch_minkowski_cuda12.sh /opt/src/patch_minkowski_cuda12.sh
 RUN git clone https://github.com/NVIDIA/MinkowskiEngine.git /opt/src/MinkowskiEngine \
@@ -54,6 +64,7 @@ RUN git clone https://github.com/NVIDIA/MinkowskiEngine.git /opt/src/MinkowskiEn
     && python setup.py install --force_cuda --blas=openblas \
     && cd / && rm -rf /opt/src/MinkowskiEngine
 
+FROM minkowski AS deps
 RUN pip install --no-cache-dir --no-build-isolation --no-deps \
         torch-scatter==2.1.2 torch-cluster==1.6.3 \
     && pip install --no-cache-dir --no-build-isolation --no-deps torch-points-kernels==0.7.0
@@ -99,6 +110,11 @@ RUN pip install --no-cache-dir --no-deps \
         importlib-metadata==4.13.0 "numpy==1.24.1"
 # mmengine's visualizer imports torch.utils.tensorboard at test time.
 RUN pip install --no-cache-dir tensorboard==2.15.1 future==0.18.2 simplejson==4.3.0 "numpy==1.24.1"
+# No driver library may ship in the image (see Dockerfile.3dtrees, NEMO2 error
+# 803), including the CUDA base image's 570 forward-compatibility libcuda.
+RUN rm -rf /usr/local/cuda-*/compat && ldconfig
+
+FROM ${DEPS_IMAGE} AS app
 
 ARG CHECKPOINT_PATH=/workspace/work_dirs/forestmamba_chm_radius16_qp300_2many_v6/v6_epoch_1500_fix.pth
 ARG CHECKPOINT_SHA256=a398d6e5e79af8ce9cf697fdd10b1887927dc838cdafcb5ae5c3352a2d56d96a
@@ -110,10 +126,7 @@ RUN test -f "${CHECKPOINT_PATH}" && test ! -L "${CHECKPOINT_PATH}" \
 # Fail the build unless every CUDA library runs on every NVIDIA GPU generation
 # from Volta to Blackwell. Job logs read /workspace/cuda_archs.json at start.
 RUN python /workspace/scripts/cuda_arch_check.py --require 7.0,7.5,8.0,8.6,8.9,9.0,10.0,12.0
-# No driver library may ship in the image (see Dockerfile.3dtrees, NEMO2 error
-# 803), including the base image's 570 forward-compatibility libcuda.
-RUN rm -rf /usr/local/cuda-*/compat && ldconfig \
-    && test -z "$(find / -xdev \( -name 'libcuda.so*' -o -name 'libnvidia-ml.so*' \) -not -path '*/stubs/*')"
+RUN test -z "$(find / -xdev \( -name 'libcuda.so*' -o -name 'libnvidia-ml.so*' \) -not -path '*/stubs/*')"
 RUN chmod -R a+rX /workspace
 
 COPY replace_mmdetection_files/loops.py /opt/conda/lib/python3.10/site-packages/mmengine/runner/loops.py
